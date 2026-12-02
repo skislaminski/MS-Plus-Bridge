@@ -35,6 +35,18 @@ class Table(unittest.TestCase):
         custom = [number for number in numbers if number >= effect_names.CUSTOM_FROM]
         self.assertEqual(len(custom), len(set(custom)))      # one number, one effect
 
+    def test_the_custom_effects_are_keyed_by_the_category_they_are_installed_into(self):
+        # an effect file as built carries category 7 (Pitch shift); the installer moves it into the
+        # category its file names (a table read from build files put 119 effects there, 2026-12-02;
+        # KeySynth, OctSynth and Organum, there since 2026-10-30, were installed into Modulation then)
+        table = effect_names.table()
+        pitch = {entry["name"] for key, entry in table.items()
+                 if int(key, 16) >> 24 == 7 and int(key, 16) & 0xFFFFFF >= effect_names.CUSTOM_FROM}
+        self.assertEqual(pitch, set())
+        groups = {choice["name"]: choice["group"] for choice in bridge.effect_choices(frozenset(
+            effect_names.by_file(name) for name in ("ROTARY.ZD2", "ACID.ZD2", "BRICKWAL.ZD2", "SPRING.ZD2")))}
+        self.assertEqual(groups, {"Rotary": "Modulation", "Acid": "SFX", "BrickWall": "Dynamics", "Spring": "Reverb"})
+
     def test_an_effect_file_gives_id_name_and_knobs(self):
         effect = effect_names.read_zd2(zd2(0x0A000020, "AnalogDly", [("Time", 962), ("Mix", 100)]))
         self.assertEqual(effect, {"id": 0x0A000020, "name": "AnalogDly", "knobs": [["Time", 962], ["Mix", 100]]})

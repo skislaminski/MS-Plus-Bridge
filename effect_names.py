@@ -68,13 +68,23 @@ ALWAYS_READ = {"N2ZBANK.ZD2"}
 CUSTOM_FROM = 0xF00
 ZOOM_OWN = {0xF00, 0xFF0}                      # LINE SEL and BPM among them
 BUILT_IN = {0xFF0: {"name": "BPM", "knobs": []}}  # in the pedal itself: no effect file to read
-# Numbers of MS Plus effects that were given up (2026-11-23): no other effect may take them, so that a
-# preset that still holds one is never read as another. Warble lives on in Tape 0.20.
-RETIRED = {0xF6F: "DEFRETTR", 0xFBD: "FADER", 0xF33: "FIFTHS", 0xF64: "FOLDER", 0xF31: "FREQSHFT",
-           0xFD2: "GLITCH", 0xFB3: "HALFSPD", 0xF3C: "LOUDNESS", 0xFDE: "LPG", 0xFC5: "MANDO", 0xFE4: "MORPH",
-           0xFD8: "RESONATR", 0xF47: "RETRIG", 0xF49: "REVLOOP", 0xF68: "SAG", 0xF4A: "SCRATCH",
-           0xF9F: "SITAR", 0xF4C: "SPEEDUP", 0xF6D: "SWELL", 0xF80: "THICKEN", 0xFC9: "TWANG",
-           0xFC0: "TWELVSTR", 0xFD1: "UNISON", 0xFE9: "WARBLE"}
+# Numbers of MS Plus effects that were given up (2026-11-23, and 51 more on 2026-12-02): no other effect
+# may take them, so that a preset that still holds one is never read as another.
+RETIRED = {0xF40: "ALIGN", 0xFBC: "AUTOLVL", 0xFE8: "BARBERPL", 0xFB1: "BLOOM", 0xFE0: "CHOPPER",
+           0xFBB: "CLIPWTCH", 0xF66: "CONSOLE", 0xFCF: "DEESS", 0xF6F: "DEFRETTR", 0xF69: "DIODE",
+           0xFEA: "DOUBLER", 0xFAB: "DROPTUNE", 0xFDA: "DUALENV", 0xF34: "DUBDELAY", 0xF38: "DUCKDLY",
+           0xF6C: "DYNEQ", 0xF3B: "ENHANCE", 0xFED: "ENVCHOR", 0xFE1: "ENVPHASE", 0xF6E: "EXPAND",
+           0xFBD: "FADER", 0xF33: "FIFTHS", 0xFEE: "FILTFLNG", 0xF64: "FOLDER", 0xFCC: "FORMANT",
+           0xF31: "FREQSHFT", 0xFAD: "FRETFIX", 0xFA4: "FUZZFILT", 0xF4B: "GAPCLICK", 0xFD2: "GLITCH",
+           0xFB3: "HALFSPD", 0xFC8: "HALFWAH", 0xF42: "HLPF", 0xFDF: "KEYCOMB", 0xFBA: "KILL", 0xF67: "LOFI",
+           0xF3C: "LOUDNESS", 0xFB5: "LOWLIFT", 0xFDE: "LPG", 0xFC5: "MANDO", 0xFCE: "MEGAPHON",
+           0xF48: "MINILOOP", 0xFE4: "MORPH", 0xFB7: "MWAH", 0xFD7: "NOISEHIT", 0xFB4: "PHANTOM",
+           0xFEB: "PITCHVIB", 0xFC6: "PLL", 0xF3F: "POLARITY", 0xFA9: "PUMP", 0xFD8: "RESONATR",
+           0xF47: "RETRIG", 0xF49: "REVLOOP", 0xF46: "REVVERB", 0xFCD: "ROBOT", 0xF68: "SAG",
+           0xF4A: "SCRATCH", 0xF9F: "SITAR", 0xF4C: "SPEEDUP", 0xFA3: "SPUTTER", 0xFDC: "STEPFILT",
+           0xFB2: "STUTTER", 0xFAC: "SUBHARM", 0xF6D: "SWELL", 0xF65: "TAPE", 0xF39: "TAPSTOP",
+           0xF80: "THICKEN", 0xF3A: "TILT", 0xFC9: "TWANG", 0xFC0: "TWELVSTR", 0xFE6: "TZFLANGE",
+           0xFD1: "UNISON", 0xFE5: "VIBE", 0xFE9: "WARBLE", 0xFD0: "WHISPER"}
 # An effect read from the pedal before this day counts as not described, so that the next Read
 # Pedal reads its file again: on 2026-10-30 the custom effects were installed into their own
 # categories instead of SFX, at the same size (only the id's top byte changed), and the pedal's

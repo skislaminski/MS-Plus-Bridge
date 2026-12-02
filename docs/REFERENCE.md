@@ -1043,8 +1043,8 @@ approval:
 
 A click on an effect's name under "Preset" → "Effects" lists the effects the pedal has, by
 group (Dynamics, Filter … Reverb) as the pedal lists them: a custom or community effect in the
-category it is installed into (the synth effects in Synth, others in Filter, Drive, Modulation,
-Pitch shift, Delay or SFX), and once
+category it is installed into (the one its file names, unless another was chosen in the
+installer: `zoom_effects.json` holds the ids as installed on this MS-60B+, see above), and once
 also where an older preset reported it under the id of an earlier build. Choosing one puts it
 into that place of the preset selected on the pedal, with its knobs at their defaults. The bridge
 sends it as zoom-explorer does (parameter 1 of the place, the effect's whole id as its value)
