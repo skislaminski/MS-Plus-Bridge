@@ -49,9 +49,10 @@ KINDS = {
                      "7-bit packed> F7",
     "read_pedal": "PC mode on/off (F0 52 00 <ID> 52 F7, 53 F7) around the pedal's list of its files: "
                   "F0 52 00 <ID> 60 25|26 00 00 2A 00 F7, then 60 21 40 00 00 00 00 and 60 09 – reading only",
-    "read_effect_file": "while the list of files is read: an effect file of that list opened for reading "
-                        "(F0 52 00 <ID> 60 20 02 00×9 <name> 00 F7), its status (60 05 00) and its next 512 bytes "
-                        "(60 22 14 2F 60 00 0C 00 04 00 00 00) – reading only, a .ZD2 file only",
+    "read_effect_file": "while the list of files is read: an effect file of that list, or the pedal's list of "
+                        "its effects (FLST_SEQ.ZT2), opened for reading (F0 52 00 <ID> 60 20 02 00×9 <name> 00 F7), "
+                        "its status (60 05 00) and its next 512 bytes (60 22 14 2F 60 00 0C 00 04 00 00 00) – "
+                        "reading only, a .ZD2 file or that list only",
     "select_preset": "B0 00 00, B0 20 <bank>, C0 <program> (bank select and program change on channel 1, "
                      "no SysEx)",
     "query_preset": "F0 52 00 <ID> 46 00 00 <bank LSB MSB> <program LSB MSB> F7",
@@ -506,6 +507,7 @@ FILE_OPEN_READ = b"\x60\x20\x02" + bytes(9)
 FILE_STATUS = b"\x60\x05\x00"
 FILE_READ_NEXT = b"\x60\x22\x14\x2F\x60\x00\x0C\x00\x04\x00\x00\x00"
 EFFECT_FILE = re.compile(r"[A-Z0-9_]{1,8}\.ZD2")
+EFFECT_LIST = "FLST_SEQ.ZT2"                   # the pedal's own list of its effects, by category
 # … and how the pedal answers (the installer's backup of 2026-10-21 02:20): a file opened
 # `60 04 20 …` (the second open is answered `60 03 7F 7F 7F 7F 0F` at times); a status, a close
 # and a request past the file's end with a result `60 03 <5 bytes>`; a request for the next bytes
@@ -545,7 +547,7 @@ def classify(msg: bytes, device_id: Optional[int] = None,
         return firmware_kind
     if listing and body in FILE_LIST_BODIES:
         return "read_pedal"
-    if listing and file_name and EFFECT_FILE.fullmatch(file_name) and (
+    if listing and file_name and (EFFECT_FILE.fullmatch(file_name) or file_name == EFFECT_LIST) and (
             body == FILE_OPEN_READ + file_name.encode("ascii") + b"\0" or body in (FILE_STATUS, FILE_READ_NEXT)):
         return "read_effect_file"
     if body[:1] == bytes([PATCH_UPLOAD]) and upload is not None and msg == upload and upload_kind != "save_preset":
@@ -910,6 +912,36 @@ def build_file_status(device_id: int) -> bytes:
 
 def build_file_read_next(device_id: int) -> bytes:
     return _zoom(device_id, *FILE_READ_NEXT)
+
+
+def read_effect_list(data: bytes) -> Optional[dict]:
+    """The pedal's list of its effects (EFFECT_LIST) → {file name: the id it is installed under};
+    None if it is not laid out as the pedal's own. As zoom-zt2's grammar has it: rows of 26 bytes,
+    a header (">>>", the name, "<<<"), then per category ">>> <category>", a row per effect (its
+    name in 12, 00, its version in 4, 00, 01, its id, 00 00 00; the id's top byte the category) and
+    "<<< <category>"; zeros after the last. Read as zoomzt2 reads them for all 29 backups of the
+    MS-60B+ (2026-12-02)."""
+    row, opening, closing = 26, b">>>\0", b"<<<\0"
+    if len(data) < 3 * row or data[:4] != opening or data[2 * row:2 * row + 4] != closing:
+        return None
+    found, position = {}, 3 * row
+    while data[position:position + 4] == opening and len(data) >= position + row:
+        group = data[position + 4]
+        position += row
+        while data[position:position + 4] != closing:
+            entry = data[position:position + row]
+            if len(entry) < row or entry[12] or entry[17] or any(entry[23:]):
+                return None
+            name = entry[:12].split(b"\0", 1)[0]
+            effect_id = int.from_bytes(entry[19:23], "little")
+            if not name or effect_id >> 24 != group or not all(32 < byte < 127 for byte in name):
+                return None
+            found[name.decode("ascii").upper()] = effect_id
+            position += row
+        if len(data) < position + row or data[position + 4] != group:
+            return None
+        position += row
+    return found if found and not any(data[position:]) else None
 
 
 def parse_file_block(body: Optional[bytes]) -> Optional[bytes]:

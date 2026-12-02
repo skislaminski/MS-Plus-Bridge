@@ -19,7 +19,7 @@ import effect_names
 import export
 import synth_controls
 import zoom_sysex as zs
-from tests.sim import ID, PROJECT, SimulatedCase, World, mapping
+from tests.sim import ID, PROJECT, SimulatedCase, World, effect_list, mapping
 from tests.test_editor import SYNTH
 from tests.test_headless import HeadlessCase
 from tests.test_names import zd2
@@ -81,6 +81,49 @@ class Messages(unittest.TestCase):
                         "F0 52 00 6E 60 24 00 00 00 00 F7"):                                              # delete
             with self.assertRaises(zs.NotAllowed):
                 zs.classify(bytes.fromhex(refused.replace(" ", "")), ID, listing=True, file_name=name)
+
+
+    def test_and_the_pedals_list_of_its_effects(self):
+        for message in (zs.build_file_open(ID, zs.EFFECT_LIST), zs.build_file_status(ID), zs.build_file_read_next(ID)):
+            self.assertEqual(zs.classify(message, ID, listing=True, file_name=zs.EFFECT_LIST), "read_effect_file")
+            with self.assertRaises(zs.NotAllowed):
+                zs.classify(message, ID, listing=False, file_name=zs.EFFECT_LIST)
+        for name in ("SYSTEM.ZT2", "FLST_SEQ.ZT3", "FLST_SEQ.ZT2X"):
+            with self.assertRaises(zs.NotAllowed):
+                zs.classify(zs.build_file_open(ID, name), ID, listing=True, file_name=name)
+
+
+class EffectList(unittest.TestCase):
+    """The pedal's own list of its effects (zs.read_effect_list), as in its backup of 2026-12-02."""
+
+    def setUp(self) -> None:
+        self.real = bytes.fromhex(REAL["effect_list"]["data"])
+        self.addCleanup(effect_names.use_cache, None)
+
+    def test_each_effect_under_the_id_it_is_installed_under(self):
+        listed = zs.read_effect_list(self.real)
+        self.assertEqual(len(listed), 155)
+        self.assertEqual((listed["ROTARY.ZD2"], listed["ACID.ZD2"]), (0x06000FA2, 0x09000F4D))   # Modulation, SFX
+        self.assertEqual((listed["BLACKOPT.ZD2"], listed["BPM_MDL.ZD2"]), (STOCK, 0x09000FF0))
+        made = {"ROTARY.ZD2": 0x06000FA2, "BLACKOPT.ZD2": STOCK, "ACID.ZD2": 0x09000F4D}
+        self.assertEqual(zs.read_effect_list(effect_list(made)), made)
+
+    def test_one_not_laid_out_as_the_pedals_is_none(self):
+        real, first = self.real, 4 * 26                    # the first effect's row, after the header and ">>>"
+        for wrong in (b"", real[:100], real[:3 * 26 + 4], real[:4000], bytes(9000), b"<<<\0" + real[4:],
+                      real[:first + 22] + bytes([real[first + 22] ^ 0x10]) + real[first + 23:],  # another category
+                      real[:first + 12] + b"X" + real[first + 13:],                         # no zero after its name
+                      real + b"\x01"):                                                      # something after the last
+            self.assertIsNone(zs.read_effect_list(wrong))
+
+    def test_its_ids_where_they_have_the_tables_numbers(self):
+        organum = int(table_entry("ORGANUM.ZD2")[0], 16)
+        effect_names.use_listing({"ORGANUM.ZD2": 0x09000F83, "BLACKOPT.ZD2": 0x01000FFA})
+        self.assertEqual(effect_names.by_file("ORGANUM.ZD2"), 0x09000F83)    # installed into SFX there
+        self.assertEqual(effect_names.by_file("BLACKOPT.ZD2"), STOCK)         # another number: the table's
+        self.assertIsNone(effect_names.by_file("NEWFX.ZD2"))                  # the table does not describe it
+        effect_names.use_cache(None)                                          # the next start: until read again
+        self.assertEqual(effect_names.by_file("ORGANUM.ZD2"), organum)
 
 
 class Table(unittest.TestCase):
@@ -425,10 +468,69 @@ class Synth(ReadingCase):
         self.assertTrue(seen["state"]["chain_effects"][0].get("unmatched"))
 
 
+class FromItsList(ReadingCase):
+    """Read Pedal reads the pedal's own list of its effects too: each is offered under the id it
+    has there, in the category it is installed into, whatever the table has."""
+
+    def read_listed(self, listed=None, data=None) -> dict:
+        files = {"NEWFX.ZD2": effect_file(), zs.EFFECT_LIST: effect_list(listed or {}) if data is None else data}
+        return self.read(files, files=FILES + [zs.EFFECT_LIST])
+
+    def choices(self, seen) -> dict:
+        return {choice["id"]: choice["group"] for choice in seen["state"]["effects"]["choices"]}
+
+    def test_each_effect_under_the_id_the_pedal_lists_it_with(self):
+        organum = int(table_entry("ORGANUM.ZD2")[0], 16)                  # 06000F83, Modulation
+        seen = self.read_listed({"BLACKOPT.ZD2": STOCK, "ORGANUM.ZD2": 0x09000F83, "NEWFX.ZD2": NEW})
+        self.assertEqual(self.choices(seen)["09000F83"], "SFX")
+        self.assertNotIn(f"{organum:08X}", self.choices(seen))
+        self.assertIn(0x09000F83, zs.Measurements(bridge.MEASUREMENTS).effects)
+        self.assertEqual(self.opened(), [zs.EFFECT_LIST] * 2 + ["NEWFX.ZD2"] * 2)   # opened twice, as a file is
+        self.assertTrue(seen["state"]["effects"]["read"]["result"]["ok"])
+        self.assertFalse(self.world.pc_mode)
+
+    def test_not_read_the_next_time_the_tables_ids_not_the_last_ones(self):
+        organum = int(table_entry("ORGANUM.ZD2")[0], 16)
+        self.install({PRESET: [mapping(0, 2)]})
+        world = World(chain=[STOCK, ROOM], length=3.0)
+        world.files = FILES + [zs.EFFECT_LIST]
+        world.file_data = {"NEWFX.ZD2": effect_file(), zs.EFFECT_LIST: effect_list({"ORGANUM.ZD2": 0x09000F83})}
+        states = []
+
+        def client(connection):
+            connection.at(1.0)
+            connection.call("/api/effects", {"action": "read_pedal"})
+            states.append(connection.call("/api/state")[1])
+            world.file_data[zs.EFFECT_LIST] = bytes(9000)            # the next time not as the pedal's own
+            connection.call("/api/effects", {"action": "read_pedal"})
+            states.append(connection.call("/api/state")[1])
+
+        self.run_bridge(world, client)
+        self.assertEqual([self.choices({"state": state}).get(f"{organum:08X}") for state in states], [None, "Modulation"])
+        self.assertEqual(self.choices({"state": states[0]})["09000F83"], "SFX")
+
+    def test_a_lost_answer_ends_the_reading_not_read_pedal(self):
+        self.world_setup = lambda world: world.silent_files.add(zs.EFFECT_LIST)
+        seen = self.read_listed({"ORGANUM.ZD2": 0x09000F83})
+        self.assertTrue(seen["state"]["effects"]["read"]["result"]["ok"])
+        self.assertEqual(self.opened(), [zs.EFFECT_LIST] * 2)             # no effect file after it
+        self.assertEqual(self.choices(seen)[f"{int(table_entry('ORGANUM.ZD2')[0], 16):08X}"], "Modulation")
+        self.assertIn("WARNING: FLST_SEQ.ZT2 was not read", self.output)
+        self.assertFalse(self.world.pc_mode)
+        self.assertEqual(self.world.file_log[-2:], ["60214000000000", "6009"])    # the file session ended
+
+    def test_without_it_or_unreadable_the_tables_ids(self):
+        organum = int(table_entry("ORGANUM.ZD2")[0], 16)
+        for seen in (self.read(), self.read_listed(data=bytes(9000))):
+            self.assertEqual(self.choices(seen)[f"{organum:08X}"], "Modulation")
+            self.assertIn(f"{NEW:08X}", self.choices(seen))                   # the effect files read all the same
+
+
 class Approval(ReadingCase):
     def test_without_its_approval_only_the_list_is_read(self):
         self.approve(*bridge.REQUIRED_KINDS, "query_patch", "read_pedal")
-        seen = self.read()
+        seen = self.read({"NEWFX.ZD2": effect_file(), zs.EFFECT_LIST: effect_list({"ORGANUM.ZD2": 0x09000F83})},
+                         files=FILES + [zs.EFFECT_LIST])
         self.assertEqual(self.opened(), [])
         self.assertTrue(all(entry[:4] in ("6025", "6026", "6021", "6009") for entry in self.world.file_log))
         self.assertIn("not in the table: NEWFX.ZD2 – `python probe.py approve read_effect_file` reads them",

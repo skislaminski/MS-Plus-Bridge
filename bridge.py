@@ -1744,8 +1744,15 @@ class Session:
                 effect_names.forget_unlisted([entry for entry in entries if entry[0].upper().endswith(".ZD2")])
                 chain_entry.cache_clear()            # … and the names, knobs and texts made of it
                 effect_choices.cache_clear()
-                if self.reading_files:               # the effect files the table does not describe
-                    read = self._read_effect_files(entries)
+                if self.reading_files:               # the effects under the ids they have there, and
+                    try:
+                        listed, lost = self._read_effect_list(entries), False
+                    except Disconnected as error:    # as for an effect file: the reading ends for now
+                        say(f"WARNING: {zs.EFFECT_LIST} was not read: {error}")
+                        listed, lost = None, True
+                    effect_names.use_listing(listed or {})       # not read: the table's ids, not the last ones
+                    if not lost:                     # the effect files the table does not describe
+                        read = self._read_effect_files(entries)
         except Disconnected as error:
             problem = str(error)
         finally:
@@ -1895,14 +1902,13 @@ class Session:
                 for name in changed:
                     say(f"{name}: the keyboard plays it as the build on the pedal from now on")
 
-    def _read_effect_file(self, name: str, size: Optional[int]) -> Optional[dict]:
-        """The beginning of an effect file on the pedal, as far as its table of knobs goes, as the
-        installer reads a file for its backup (and as far as the DSP it takes, which comes before)
-        → {id, name, knobs, file, size, dsp and labels if any}, {file, size, id: None} if it holds
-        no effect, None if it could not be read (a part not as sent, or not opened). A lost answer
-        ends the reading: raises Disconnected. The file is always closed again."""
+    def _read_file(self, name: str, size: Optional[int], enough=lambda data: False) -> Optional[bytes]:
+        """The bytes of a file on the pedal, as the installer reads one for its backup: up to its size
+        or its end, or as far as enough(the bytes so far) says. None if it could not be read (a part
+        not as sent, or not opened). A lost answer ends the reading: raises Disconnected. The file
+        is always closed again."""
         self.sender.file_name = name.upper()
-        data, done, effect = bytearray(), False, None
+        data = bytearray()
         try:
             for attempt in range(2):                 # opened twice, as zoomzt2 and the installer do
                 self.sender.send(zs.build_file_open(self.device_id, name.upper()))
@@ -1912,7 +1918,7 @@ class Session:
                 if attempt == 0 and not answer.startswith(zs.FILE_OPENED):
                     zs.log.info("--  %s: the pedal did not open it", name)
                     return None
-            while not done and (size is None or len(data) < size) and len(data) <= FILE_READ_LIMIT:
+            while (size is None or len(data) < size) and len(data) <= FILE_READ_LIMIT:
                 for message, answers in ((zs.build_file_status(self.device_id), (zs.FILE_RESULT,)),
                                          (zs.build_file_read_next(self.device_id), (zs.FILE_REQUESTED, zs.FILE_RESULT)),
                                          (zs.build_file_status(self.device_id), (zs.FILE_BLOCK, zs.FILE_RESULT))):
@@ -1929,12 +1935,30 @@ class Session:
                 if not block:
                     break
                 data += block
-                done, effect = effect_names.read_zd2_part(bytes(data))
+                if enough(bytes(data)):
+                    break
         finally:
             self.sender.file_name = None
             self._end_file_session()
+        return bytes(data)
+
+    def _read_effect_file(self, name: str, size: Optional[int]) -> Optional[dict]:
+        """The beginning of an effect file on the pedal, as far as its table of knobs goes (and as far
+        as the DSP it takes, which comes before) → {id, name, knobs, file, size, dsp and labels if
+        any}, {file, size, id: None} if it holds no effect, None if it could not be read (_read_file).
+        A lost answer ends the reading: raises Disconnected."""
+        part = {"done": False, "effect": None}
+
+        def enough(data: bytes) -> bool:
+            part["done"], part["effect"] = effect_names.read_zd2_part(data)
+            return part["done"]
+
+        data = self._read_file(name, size, enough)
+        if data is None:
+            return None
+        done, effect = part["done"], part["effect"]
         if not done and data and (size is None or len(data) >= size):   # read to its end: its knobs went on to it
-            effect = effect_names.read_zd2(bytes(data))
+            effect = effect_names.read_zd2(data)
         elif not done:                               # it ended before its size: not read
             zs.log.info("--  %s ended after %d of its %s bytes – not read", name, len(data), size)
             return None
@@ -1944,6 +1968,22 @@ class Session:
             zs.log.info("--  %s holds no effect (%d bytes read)", name, len(data))
             return {"file": name.upper(), "size": size, "id": None}
         return dict(effect, file=name.upper(), size=size)
+
+    def _read_effect_list(self, entries: list) -> Optional[dict]:
+        """The pedal's own list of its effects (zs.EFFECT_LIST, read whole: 12324 bytes on the
+        MS-60B+) → {file name: the id the effect is installed under}; None if it is not in the list
+        of files, could not be read, or the installer has the pedal. Its ids say which category each
+        effect is in, which the table cannot know: the installer puts an effect where it is told
+        (2026-12-02: 29 installed again into other categories, under other ids). A lost answer ends
+        the reading: raises Disconnected."""
+        size = next((size for name, size in entries if name.upper() == zs.EFFECT_LIST), None)
+        if not size or self.bridge.installer:
+            return None
+        data = self._read_file(zs.EFFECT_LIST, size)
+        listed = zs.read_effect_list(data[:size]) if data is not None and len(data) >= size else None
+        if listed is None:
+            zs.log.info("--  %s was not read: the effects go by the table's ids", zs.EFFECT_LIST)
+        return listed
 
     def _read_pedal_at_start(self, now: float) -> None:
         """Once the stored presets are read: the list of the pedal's files, so that the effects to
@@ -3220,9 +3260,10 @@ class Session:
             self.bank_selected = False
         elif raw is not None and zs.parse_file_entry(zs.zoom_body(raw, self.device_id)):
             name = zs.parse_file_entry(zs.zoom_body(raw, self.device_id))
-            if self.listing is not None:
+            if self.listing is not None:             # Read Pedal's own: the choice is set at its end
                 self.listing.append((name, zs.file_entry_size(zs.zoom_body(raw, self.device_id))))
-            self._on_file_listed(name)
+            else:
+                self._on_file_listed(name)
         elif raw is not None:
             body = zs.zoom_body(raw, self.device_id)
             change, program_info = zs.parse_param(body), zs.parse_program_info(body)

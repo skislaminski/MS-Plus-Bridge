@@ -111,6 +111,20 @@ def patch_dump(effects, name: str = "USER-001", off=(), missing=()) -> bytes:
             + pack_7bit(patch) + bytes((crc >> 7 * index) & 0x7F for index in range(5)) + b"\xF7")
 
 
+def effect_list(effects: dict) -> bytes:
+    """The pedal's list of its effects (zs.EFFECT_LIST) for {file name: id}, laid out as the MS-60B+'s:
+    a header, per category its effects in rows of 26 bytes, zeros after them up to 8502 bytes."""
+    data = b">>>\0" + bytes(22) + b"BLANK.ZD2".ljust(12, b"\0") + bytes(6) + b"\x01" + bytes(7) + b"<<<\0" + bytes(22)
+    for group in sorted({effect_id >> 24 for effect_id in effects.values()}):
+        data += b">>>\0" + bytes([group]) + bytes(21)
+        for name, effect_id in effects.items():
+            if effect_id >> 24 == group:
+                data += (name.encode("ascii").ljust(12, b"\0") + b"\0" + b"1.00" + b"\0" + b"\x01"
+                         + effect_id.to_bytes(4, "little") + bytes(3))
+        data += b"<<<\0" + bytes([group]) + bytes(21)
+    return data.ljust(8502, b"\0")
+
+
 def mapping(slot: int = 0, param: int = 2, low: int = 0, high: int = 100, **extra) -> dict:
     """An assignment as it is stored in config.yaml."""
     return dict({"slot": slot, "param": param, "min": low, "max": high,

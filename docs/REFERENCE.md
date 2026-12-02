@@ -1062,6 +1062,16 @@ one a preset holds that the pedal marks so is offered from then on.
   files after deleting what it replaces and before writing it again, so a list does not show what
   is gone for good. An effect deleted from the pedal stays in the choice; choosing it, the bridge
   reads back that the pedal did not take it.
+- **Under the id it has on the pedal:** with `read_effect_file` approved, Read Pedal reads the
+  pedal's own list of its effects too (`FLST_SEQ.ZT2`, 12 kB on the MS-60B+, read as the installer
+  reads it for a backup; laid out as zoom-zt2 has it, checked against all 29 backups of the
+  MS-60B+). Its ids say which category each effect is installed into, which `zoom_effects.json`
+  cannot know: the installer puts an effect where it is told, and an effect installed again into
+  another category has another id (29 of them on 2026-12-02). Each is offered and sent under that
+  id; without the list (not approved, not read, or not as the pedal's own) under the table's, not
+  under those of an earlier Read Pedal. A lost answer while it is read ends the reading of files
+  for that Read Pedal, as for an effect file. The table still gives the names, knobs and DSP, by
+  the effect's number.
 - **A place that holds an effect, or an empty one** (see [Adding an effect](#adding-an-effect)).
   Deleting effects stays on the pedal.
 - **Only what fits into the DSP:** every effect file declares the DSP the effect takes (see
@@ -1515,9 +1525,9 @@ the external sequencer's port name on Linux, and pulling the plug while it runs.
   two messages that end the file session), and only while the list is read. **Reading an effect
   file** (`read_effect_file`, its own approval) is only possible in that time too: opening for
   reading the one `.ZD2` file of the list just read that is being read (an 8.3 name, as the pedal
-  lists them), asking for its status and its next 512 bytes – the installer's own messages for a
-  backup. Each part is checked against its CRC. Opening any other file, writing, deleting or
-  naming a file stays refused.
+  lists them), or the pedal's list of its effects (`FLST_SEQ.ZT2`), asking for its status and its
+  next 512 bytes – the installer's own messages for a backup. Each part is checked against its
+  CRC. Opening any other file, writing, deleting or naming a file stays refused.
 - **Renaming a preset** is a message kind of its own with its own approval: one character of
   the name per message, places 0–27 and the characters Zoom lists for names only, the same form
   the pedal sends when a name is edited on it. It changes the preset selected on the pedal, and

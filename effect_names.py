@@ -108,6 +108,7 @@ _read: dict = {}
 _read_version = 0
 _merged: Optional[tuple] = None                # (table, version of _read, the two together)
 _seen: Optional[tuple] = None                  # (table, version of _read) when version() last counted
+_listed: dict = {}                             # file name → its id in the pedal's own list of its effects (use_listing)
 _version = 0
 CONFLICTS: list = []                           # effects read that are left out: their id is another's
 
@@ -399,9 +400,11 @@ def use_cache(path: Optional[Path], keep: bool = True) -> None:
     out, and so are texts of values that do not fit its knobs (_fitting_labels). One of an effect
     without "dsp" (read before the bridge read the DSP of effects, 2026-10-22) is taken without it:
     it counts as not described, so that the next Read Pedal reads its file again (described), as
-    one read before READ_SINCE."""
+    one read before READ_SINCE. What the pedal's own list of its effects said (use_listing) is
+    for the run before: the next Read Pedal reads it again."""
     global CACHE, _keep, _read, _read_version
     CACHE, _keep = path, keep
+    _listed.clear()
     try:
         kept = json.loads(path.read_text(encoding="utf-8")) if path is not None and path.exists() else {}
     except (OSError, ValueError):
@@ -534,10 +537,21 @@ def effect(effect_id: Optional[int]) -> Optional[dict]:
     return same[0] if len(same) == 1 else BUILT_IN.get(effect_id & 0xFFFFFF) if not same else None
 
 
+def use_listing(ids: dict) -> None:
+    """What the pedal's own list of its effects says ({file name: id}, zs.read_effect_list, read at
+    Read Pedal): by_file gives those ids from then on."""
+    _listed.clear()
+    _listed.update(ids)
+
+
 def by_file(name: str) -> Optional[int]:
-    """The id of the effect whose file is called so on the pedal ("HOGI.ZD2"), None if not known."""
+    """The id of the effect whose file is called so on the pedal ("ORGANUM.ZD2"), None if the table
+    does not describe it: as the pedal's own list of its effects gives it (use_listing), which says
+    the category it is installed into, if that has the same number; else as the table has it."""
     known = table()
-    return next((int(key, 16) for key, entry in known.items() if entry.get("file") == name.upper()), None)
+    key = next((int(key, 16) for key, entry in known.items() if entry.get("file") == name.upper()), None)
+    listed = _listed.get(name.upper())
+    return listed if key is not None and listed is not None and listed & 0xFFFFFF == key & 0xFFFFFF else key
 
 
 def knobs(effect_id: Optional[int]) -> list:
