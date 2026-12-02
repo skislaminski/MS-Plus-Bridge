@@ -646,14 +646,17 @@ class Measurements:
         self._write()
         return entry
 
-    def found(self, effect_ids: Iterable[int]) -> bool:
+    def found(self, effect_ids: Iterable[int], missing: Iterable[int] = ()) -> bool:
         """Records the effects of a patch the pedal reported (0 is an empty place) and saves if
-        one is new. Returns whether one was."""
+        one is new; missing: those of it the pedal does not have (missing_places), taken off.
+        Returns whether anything changed."""
         new = {effect_id for effect_id in effect_ids if effect_id} - self.effects
-        if new:
+        gone = set(missing) & self.effects
+        if new or gone:
             self.effects |= new
+            self.effects -= gone
             self._write()
-        return bool(new)
+        return bool(new or gone)
 
     def _write(self) -> None:
         data = {"patches": self.patches}
@@ -977,8 +980,13 @@ PATCH_UPLOAD = 0x28
 # PRM2 holds a bit per place for some kinds of effect (zoom-explorer's reading): (byte, shift) of a
 # six-bit field spread over two bytes, and which ids set it. In all 1223 patches of the MS-60B+ in
 # the logs these matched the chain exactly; a patch where they do not is not sent back.
+# "missing effect" (None): the pedal has no effect with the id of that place – removed from it, or
+# installed again into another category, which gives it another id. On 2026-12-02, after 31 effects
+# were removed and 29 installed again, it was set on all 18 such places of the patches logged and on
+# none of the 161 others; it can be on any place that holds an effect (the bridge does not know which
+# the pedal has), and moves with it like the others.
 SLOT_FLAGS = {
-    "unknown effect": ((2, 6), lambda effect_id: False),
+    "missing effect": ((2, 6), None),
     "amp": ((20, 1), lambda effect_id: effect_id >> 24 == 0x05),                    # Bass amp, AMPG SVT …
     "BPM": ((21, 4), lambda effect_id: effect_id & 0xFFFFFF == 0xFF0),
     "line selector": ((22, 7), lambda effect_id: effect_id & 0xFFFFFF == 0xF00),
@@ -999,6 +1007,16 @@ def patch_chunks(data: bytes) -> dict:
 def _flag_field(data, start: int, byte: int, shift: int) -> int:
     word = data[start + byte] | data[start + byte + 1] << 8
     return (word >> shift) & 0x3F
+
+
+def missing_places(data: bytes) -> set:
+    """The places of a patch whose effect the pedal does not have (its "missing effect" bits)."""
+    prm2 = patch_chunks(data).get(b"PRM2")
+    if prm2 is None or prm2[1] < 24 or prm2[0] + prm2[1] > len(data):
+        return set()
+    (byte, shift), _ = SLOT_FLAGS["missing effect"]
+    field = _flag_field(data, prm2[0], byte, shift)
+    return {slot for slot in range(MAX_SLOTS) if field >> slot & 1}
 
 
 def check_patch(data: bytes) -> Optional[str]:
@@ -1022,8 +1040,12 @@ def check_patch(data: bytes) -> Optional[str]:
     if prm2 is None or prm2[1] < 24 or prm2[0] + prm2[1] > len(data):
         return "no PRM2"
     for name, ((byte, shift), sets) in SLOT_FLAGS.items():
-        wanted = sum(1 << slot for slot, effect_id in enumerate(ids) if sets(effect_id))
-        if _flag_field(data, prm2[0], byte, shift) != wanted:
+        field = _flag_field(data, prm2[0], byte, shift)
+        if sets is None:                             # only on places that hold an effect
+            if field & ~sum(1 << slot for slot, effect_id in enumerate(ids) if effect_id):
+                return f"the {name} bits of PRM2 are on places without an effect"
+            continue
+        if field != sum(1 << slot for slot, effect_id in enumerate(ids) if sets(effect_id)):
             return f"the {name} bits of PRM2 do not match the effects"
     return None
 

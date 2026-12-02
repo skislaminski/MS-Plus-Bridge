@@ -60,6 +60,18 @@ class Reported(SimulatedCase):
                          ["01000020", "06000020"])                # an empty place is none
         self.assertEqual(zs.Measurements(bridge.MEASUREMENTS).effects, {STOCK, CHORUS})
 
+    def test_an_effect_the_pedal_does_not_have_is_not_kept_and_goes(self):
+        # Tight sent under its id as built (07000FCA): the pedal took it, marked the place as an effect it
+        # does not have, and Read Pedal had kept it (2026-12-02); RC Drive was removed from the pedal
+        tight, rc_drive = 0x07000FCA, 0x03000020
+        self.approve(*bridge.REQUIRED_KINDS, "query_patch")
+        self.install({PRESET: [mapping(0, 2)]})
+        bridge.MEASUREMENTS.write_text(json.dumps({"patches": {}, "effects": ["03000020"]}), encoding="utf-8")
+        world = World(chain=[STOCK, tight, rc_drive], length=1.0)
+        world.lacking = {tight, rc_drive}
+        self.run_bridge(world)
+        self.assertEqual(zs.Measurements(bridge.MEASUREMENTS).effects, {STOCK})
+
     def test_in_a_settings_file(self):
         config = yaml.safe_load((PROJECT / "config.example.yaml").read_text(encoding="utf-8"))
         settings = cs.build(config, {}, {}, {}, "2026-10-19 21:00:00", pedal_effects={HOGI, STOCK})
@@ -127,6 +139,16 @@ class Changing(SimulatedCase):
         self.assertEqual(choices(older, keywave, STOCK),
                          [("Dynamics", "BlackOpt", "01000020"), ("SFX", "KeyWave", "09000F7C")])
         self.assertEqual(choices(older), [("Synth", "KeyWave", "08000F7C")])   # the only id of it there is
+
+    def test_an_effect_the_pedal_takes_but_does_not_have_is_said(self):
+        world = World(chain=[STOCK, CHORUS], length=2.0)
+        world.lacking = {HOGI}                      # installed into another category than reported before
+        *_, state = self.change((1, HOGI), world=world)
+        self.assertEqual(world.chain, [STOCK, HOGI])
+        self.assertEqual(state["effects"]["change"]["result"], {
+            "ok": False, "text": "The pedal has no Organum under 09000F83: effect 2 holds an effect it does not "
+                                 "have now. Choose another one; Read Pedal reads which effects it has"})
+        self.assertNotIn("09000F83", [choice["id"] for choice in state["effects"]["choices"]])   # not offered again
 
     def test_an_effect_the_pedal_did_not_take_is_said(self):
         world = World(chain=[STOCK, CHORUS], length=2.0)

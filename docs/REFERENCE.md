@@ -1048,7 +1048,10 @@ installer: `zoom_effects.json` holds the ids as installed on this MS-60B+, see a
 also where an older preset reported it under the id of an earlier build. Choosing one puts it
 into that place of the preset selected on the pedal, with its knobs at their defaults. The bridge
 sends it as zoom-explorer does (parameter 1 of the place, the effect's whole id as its value)
-and reads the patch afterwards: the interface and Activity say whether the pedal took it.
+and reads the patch afterwards: the interface and Activity say whether the pedal took it. The
+pedal takes an id it has no effect under as well (an effect installed into another category has
+another id) and marks the place in the patch: the bridge says so, and neither such an effect nor
+one a preset holds that the pedal marks so is offered from then on.
 
 - **Only effects the pedal has:** those in its own list of its files, and those it reported in a
   preset (kept in `measurements.json`; on 2026-10-20 all 123 effect files on this pedal, and BPM).
@@ -1487,7 +1490,11 @@ the external sequencer's port name on Linux, and pulling the plug while it runs.
   move, with neighbouring effects swapped and nothing else changed. Before it is sent, and again
   in the allowlist, the patch has to be laid out as the pedal's own are: 1–6 effects, a settings
   block per effect that names its id, and the bits of "PRM2" that mark amp, BPM and line selector
-  effects matching the chain (as in all 1223 patches of the MS-60B+ in its log). While it is on
+  effects matching the chain (as in all 1223 patches of the MS-60B+ in its log). Another bit of
+  "PRM2" marks a place whose effect the pedal does not have (removed from it, or installed again
+  into another category, which gives it another id: set on all 18 such places logged on
+  2026-12-02, on none of the 161 others); it may be on any place that holds an effect and moves
+  with its place, so such a place can be moved or deleted like any other. While it is on
   its way, no values are sent to the places of the chain, and no notes.
 - **Adding a place** is a message kind of its own with its own approval, the same patch upload
   under the same rules: the one message the bridge has just made from the patch the pedal

@@ -66,6 +66,22 @@ class Patches(unittest.TestCase):
         self.assertEqual((gone[prm2 - 28 + 20] >> 1) & 0x3F, 0)
         self.assertIsNone(zs.check_patch(gone))
 
+    def test_a_place_whose_effect_the_pedal_does_not_have(self):
+        # OctSynth in a preset, when the pedal had it under another category only (2026-12-02)
+        def missing(data: bytes) -> int:
+            return zs._flag_field(data, zs.patch_chunks(data)[b"PRM2"][0], 2, 6)
+
+        for patch, slot in ((bytes.fromhex(found["patch"]), found["slot"]) for found in REAL["missing"]):
+            self.assertEqual(missing(patch), 1 << slot)
+            self.assertIsNone(zs.check_patch(patch))                       # the pedal's own: sent back
+            self.assertEqual(missing(zs.remove_effect(patch, slot)), 0)    # taken out: no bit left
+            self.assertEqual(missing(zs.insert_empty(patch, 0)), 1 << (slot + 1))   # it moves with it
+            self.assertEqual(missing(zs.swap_effects(patch, 0)), 1 << (1 - slot))   # effects 1 and 2 swapped
+            empty = bytearray(zs.insert_empty(patch, 0))                   # on the empty place: not the pedal's
+            prm2 = zs.patch_chunks(bytes(empty))[b"PRM2"][0]
+            empty[prm2 + 2] |= 1 << 6
+            self.assertIn("without an effect", zs.check_patch(bytes(empty)))
+
     def test_an_added_place_taken_out_again(self):
         for added in REAL["adds"]:
             before = bytes.fromhex(added["before"])

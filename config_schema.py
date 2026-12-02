@@ -339,11 +339,13 @@ class Measurements:
                         for preset, entries in learned.items()}
         self.effects: set = set(effects)
 
-    def found(self, effect_ids) -> bool:
+    def found(self, effect_ids, missing=()) -> bool:
         """Records the effects of a patch the pedal reported, as zs.Measurements does."""
         new = {effect_id for effect_id in effect_ids if effect_id} - self.effects
+        gone = set(missing) & self.effects
         self.effects |= new
-        return bool(new)
+        self.effects -= gone
+        return bool(new or gone)
 
     def get(self, patch: tuple, slot: int, param: int) -> Optional[dict]:
         return self.patches.get(f"{patch[0]}/{patch[1]}", {}).get(f"{slot}/{param}")

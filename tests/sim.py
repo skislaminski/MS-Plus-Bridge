@@ -87,9 +87,10 @@ def edtb_knobs(knobs) -> int:
     return block
 
 
-def patch_dump(effects, name: str = "USER-001", off=()) -> bytes:
+def patch_dump(effects, name: str = "USER-001", off=(), missing=()) -> bytes:
     """The pedal's reply to the patch query, for a chain of (effect id, value of the first knob or
-    the values of its knobs). off: the slots whose effect is switched off. The name is there twice,
+    the values of its knobs). off: the slots whose effect is switched off; missing: those whose
+    effect the pedal does not have (marked in PRM2, zs.missing_places). The name is there twice,
     as on the MS-60B+: its first 10 characters in the header, all 28 in the chunk "NAME". As there,
     the patch keeps its own length in the header and the buffer is PATCH_SIZE bytes whatever the
     effects."""
@@ -101,7 +102,8 @@ def patch_dump(effects, name: str = "USER-001", off=()) -> bytes:
              + b"EDTB" + (24 * len(effects)).to_bytes(4, "little")
              + b"".join(((slot not in off) | effect_id << 1 | edtb_knobs(knobs)).to_bytes(24, "little")
                         for slot, (effect_id, knobs) in enumerate(effects))
-             + b"PRM2" + (32).to_bytes(4, "little") + bytes(32)
+             + b"PRM2" + (32).to_bytes(4, "little") + bytes(2)
+             + (sum(1 << slot for slot in missing) << 6).to_bytes(2, "little") + bytes(28)
              + b"NAME" + (32).to_bytes(4, "little") + name.ljust(28).encode("ascii") + bytes(4))
     patch = (patch[:4] + len(patch).to_bytes(4, "little") + patch[8:]).ljust(PATCH_SIZE, b"\0")
     crc = binascii.crc32(patch) ^ 0xFFFFFFFF
@@ -190,6 +192,7 @@ class World:
         self.values = {}                      # (slot, param) → value the pedal holds
         self.values.update({(slot, 0): 0 for slot in off})    # parameter 0: the effect is on (1) or off
         self.whole_patch = False              # True: the patch has every knob it holds, not only the first
+        self.lacking: set = set()             # effect ids it does not have: their places are marked as such
         self.started = time.monotonic()
         self.stopped = False
 
@@ -273,8 +276,9 @@ class World:
         return tuple(self.values.get((slot, zs.MIN_PARAM + index), 0) for index in range(len(zs.EDTB_WIDTHS)))
 
     def report_patch(self) -> None:
-        dump = bytearray(patch_dump([(effect_id, self.knobs(slot))
-                                     for slot, effect_id in enumerate(self.chain)], name=self.name))
+        dump = bytearray(patch_dump([(effect_id, self.knobs(slot)) for slot, effect_id in enumerate(self.chain)],
+                                    name=self.name,
+                                    missing=[slot for slot, effect_id in enumerate(self.chain) if effect_id in self.lacking]))
         dump[6] = 0x00                         # sent by the pedal itself, not asked for
         self.zoom_queue.append(sysex(bytes(dump)))
 
@@ -409,7 +413,8 @@ class World:
         elif raw[4:6] == b"\x64\x13" and self.patches:
             self.zoom_queue.append(sysex(patch_dump(
                 [(effect_id, self.knobs(slot)) for slot, effect_id in enumerate(self.chain)],
-                name=self.name, off=[slot for slot in range(len(self.chain)) if self.values.get((slot, 0), 1) == 0])))
+                name=self.name, off=[slot for slot in range(len(self.chain)) if self.values.get((slot, 0), 1) == 0],
+                missing=[slot for slot, effect_id in enumerate(self.chain) if effect_id in self.lacking])))
         elif raw[4:7] == b"\x64\x20\x00":
             key, value = (raw[7], raw[8]), raw[9] | raw[10] << 7
             if not self.accept(*key, value):

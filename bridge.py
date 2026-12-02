@@ -1780,7 +1780,8 @@ class Session:
             self._look_for_synth(now, force=True)
             return None
         # … and those in the pedal itself (BPM, under the whole id the pedal reported it with before)
-        keep = {effect for effect in (self.chain_ids or []) if effect} | {
+        missing = zs.missing_places(self.patch_data) if self.patch_data else set()
+        keep = {effect for slot, effect in enumerate(self.chain_ids or []) if effect and slot not in missing} | {
             effect for effect in self.bridge.measurements.effects if effect & 0xFFFFFF in effect_names.BUILT_IN}
         self.bridge.set_pedal_effects(effects | keep)
         unknown = sorted(name for name in names if name.upper().endswith(".ZD2") and effect_names.by_file(name) is None)
@@ -2534,7 +2535,12 @@ class Session:
         else:
             slot, wanted = change["slot"], change["id"]
             there = self.chain_ids[slot] if slot < len(self.chain_ids) else 0
-            if there == wanted:
+            if there == wanted and slot in zs.missing_places(self.patch_data):
+                # it took the id, but has no effect under it: installed into another category (2026-12-02)
+                self._effect_done(False, f"The pedal has no {effect_label(wanted)} under {wanted:08X}: effect "
+                                         f"{slot + 1} holds an effect it does not have now. Choose another one; "
+                                         "Read Pedal reads which effects it has")
+            elif there == wanted:
                 self._effect_done(True, f"Effect {slot + 1} is {effect_label(wanted)} now – save the preset on the "
                                         "pedal to keep it")
             elif change["checking"]:
@@ -2849,7 +2855,9 @@ class Session:
                             for found in dump.effects]
         if self.chain_ids != before:                # meant for effects that are elsewhere now
             self.edits, self.edit_awaiting, self.strike_awaiting = {}, {}, {}
-        self.bridge.found_effects(self.chain_ids)
+        missing = zs.missing_places(dump.data)       # the pedal does not have these: not to choose
+        self.bridge.found_effects([effect for slot, effect in enumerate(self.chain_ids) if slot not in missing],
+                                  [effect for slot, effect in enumerate(self.chain_ids) if slot in missing])
         for found in dump.effects:
             if found.id and found.id not in self.unmatched and not matches_table(found):
                 self.unmatched.add(found.id)
@@ -4703,11 +4711,13 @@ class Bridge:
                 self.session.refresh()
         return changed
 
-    def found_effects(self, effect_ids) -> bool:
+    def found_effects(self, effect_ids, missing=()) -> bool:
         """Effects the pedal has (in a preset it reported, or in its list of files): they can be
-        chosen from now on. On the computer measurements.json keeps them at once; a bridge without
-        screen whose settings can be changed writes them into its file. Returns whether any was new."""
-        if not self.measurements.found(effect_ids):
+        chosen from now on; missing: those a preset holds that the pedal does not have
+        (zs.missing_places), no longer. On the computer measurements.json keeps them at once; a
+        bridge without screen whose settings can be changed writes them into its file. Returns
+        whether anything changed."""
+        if not self.measurements.found(effect_ids, missing):
             return False
         if self.fixed and self.folder is not None:
             try:
