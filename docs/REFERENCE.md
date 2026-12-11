@@ -456,6 +456,29 @@ now FretSyn); Zoom's own effects share numbers between categories and go by the 
 read it from build folders: an effect built but not installed would be described wrongly (on
 2026-10-20 a table read from the newest builds was wrong for 9 effects on the pedal).
 
+**The other four pedals have a table of their own.** Zoom gives the same effect ids out again per
+pedal family: `020000A0` is BassPEQ on the MS-60B+ and TS Drive on the MS-200D+, with knobs of its
+own (Gain 0–100, not FREQ 0–37). So an id says which effect it is only together with the pedal's
+model, which the bridge learns from its identity reply (`effect_names.use_model`, called at
+`Session.start`). `zoom_effects_models.json` holds the stock effects of the MS-50G+, MS-70CDR+,
+MS-200D+ and MS-80IR+ (544 effects): their ids and the names the pedal shows come from the lists
+the installer downloads them by (`installer/zoom_fx_ms-plus/<pedal>/effects_sort.txt`), their
+knobs, their DSP and the texts of their values from their own effect files. The custom and
+community effects of `zoom_effects.json` are the same on every pedal – they come from this
+project, not from Zoom – and are taken with the model's own. Read it again from a folder with one
+folder of `.ZD2` files per pedal in it, named as the pedal is (`MS-200D+`):
+
+```bash
+.venv/bin/python effect_names.py --models FOLDER
+```
+
+150 of the MS-200D+'s 223 effects carry no code of their own: their file says `CMN 0` and holds no
+table of knobs, so the list's name is all there is for them and the bridge offers them no knobs.
+An effect in a list whose file was not there to read is in the table by its name alone; the next
+**Read Pedal** reads its knobs from the pedal itself (28 of the MS-80IR+'s 39, on 2026-12-11).
+What Read Pedal reads is kept with the pedal it was read from, so one pedal's effect files never
+speak for another's.
+
 **Values as the pedal shows them.** Many knobs show their value on the pedal as text: DrumBox's
 Pattern Rock … Click, its Tempo 40 … 250 and Sync, a delay's Time 1 … 4000 and then note values,
 1.0kHz, -3.0. The interface shows them the same way, note values as fractions: 1/16, 1/8. dotted,
@@ -484,6 +507,9 @@ effect files:
 ```bash
 .venv/bin/python -m tools.value_labels --others FOLDER [FOLDER …]
 ```
+
+`zoom_effects_models.json` takes these texts for the stock effects of the pedals they belong to, so
+read it again with `effect_names.py --models` after this tool.
 
 The table keeps each file's size as well. **An effect the table does not describe is read from
 the pedal itself** (see [Read Pedal](#which-effects-the-pedal-has-read-pedal)): a file it has no
@@ -1630,6 +1656,7 @@ hardware as well.
 | `bridge.py` | The bridge and its main loop |
 | `ui.py`, `ui.html` | The browser interface (local HTTP server, reachable from this computer only; on the Pi from its WLAN) |
 | `effect_names.py`, `zoom_effects.json` | The names of the pedal's effects and knobs, read from its effect files, the texts of their values and the DSP each effect takes |
+| `zoom_effects_models.json` | The same for the stock effects of the other four MS Plus pedals, whose ids Zoom gives out again per family |
 | `tools/value_labels/` | Mac only, for developers: makes the value texts of Zoom's own effects from their code (needs TI's `dis6x`); not on the Pi |
 | `zoom_sysex.py` | SysEx builders, allowlist, parsers, approvals, learned ranges |
 | `arpeggiator.py` | The arpeggiator's notes and settings (bridge.py runs its clock) |

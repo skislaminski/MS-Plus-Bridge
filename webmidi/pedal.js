@@ -105,6 +105,7 @@ export class Pedal {
     const identity = await this.wait(zs.parseIdentityReply, 2000);
     if (!identity) throw new Error("no identity reply from the pedal");
     this.identity = identity;
+    this.table = await zs.modelTable(this.table, zs.modelName(identity));   // its own effects, not another family's
     this.deviceId = identity.deviceId;
     this.send(zs.buildEditEnable(this.deviceId));
     if (!await this.wait((raw) => zs.isAck(zs.zoomBody(raw, this.deviceId)), 1000)) throw new Error("no ack for edit enable");

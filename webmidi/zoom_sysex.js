@@ -183,6 +183,27 @@ export function parsePatchDump(body) {
 // --- The effects table (zoom_effects.json, effect_names.py) ---
 
 const HIDDEN = new Set(["Dummy"]);
+// zoom_effects.json holds the effects of the MS-60B+, the pedal all of this was measured on. Zoom
+// gives the same ids out again per pedal family – 020000A0 is BassPEQ on the MS-60B+ and TS Drive on
+// the MS-200D+ – so the stock effects of the other four come from zoom_effects_models.json
+// (effect_names.use_model). The custom effects of the table are the same on every pedal: they come
+// from this project. The table as it is for an MS-60B+, for a pedal that is not known, and where
+// the file is not there to fetch.
+const HOME_MODEL = "MS-60B+", CUSTOM_FROM = 0xF00, ZOOM_OWN = new Set([0xF00, 0xFF0]);
+export async function modelTable(table, model) {
+  if (!model || model === HOME_MODEL) return table;
+  let stock = null;
+  try {
+    const models = await (await fetch(new URL("../zoom_effects_models.json", import.meta.url))).json();
+    stock = models[model];
+  } catch { /* the table as it is */ }
+  if (!stock) return table;
+  const custom = Object.entries(table).filter(([key]) => {
+    const number = parseInt(key, 16) & 0xFFFFFF;
+    return number >= CUSTOM_FROM && !ZOOM_OWN.has(number);
+  });
+  return {...stock, ...Object.fromEntries(custom)};
+}
 // {name, knobs} of an effect by its id; another category byte is fine if only one has its lower 24 bits.
 export function effect(table, effectId) {
   if (!effectId) return null;

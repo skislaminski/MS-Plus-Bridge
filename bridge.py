@@ -161,6 +161,16 @@ DSP_BUDGET = 270
 # 2026-10-30 the custom ones in their own categories, before all in SFX).
 EFFECT_GROUPS = {1: "Dynamics", 2: "Filter", 3: "Drive", 4: "Preamp", 5: "Bass amp", 6: "Modulation",
                  7: "Pitch shift", 8: "Synth", 9: "SFX", 10: "Delay", 11: "Reverb"}
+# Each pedal numbers its categories its own way: a delay is category 10 on the MS-60B+ and 8 on the
+# MS-50G+. As the names of each pedal's stock effects show them (installer/zoom_fx_ms-plus/*/
+# effects_sort.txt); a category with no name here is listed as "Other", not under another's name.
+MODEL_GROUPS = {
+    "MS-50G+": {1: "Dynamics", 2: "Filter", 3: "Drive", 4: "Preamp", 6: "Modulation", 7: "SFX",
+                8: "Delay", 9: "Reverb"},
+    "MS-70CDR+": {1: "Dynamics", 2: "Filter", 6: "Modulation", 7: "SFX", 8: "Delay", 9: "Reverb"},
+    "MS-200D+": {1: "Booster", 2: "Drive", 3: "Distortion", 4: "Fuzz", 5: "Preamp", 6: "Dynamics"},
+    "MS-80IR+": {4: "Preamp", 6: "Dynamics", 8: "Delay", 15: "IR"},
+}
 CLOCK_TIMEOUT = 0.5        # no MIDI clock for this long: the clock has stopped, arpeggiator and sequencer fall silent
 # Controllers that cannot be assigned to a knob: bank select, sustain, the channel mode messages
 RESERVED_CONTROLS = (0, 32, 64) + tuple(range(120, 128))
@@ -375,13 +385,15 @@ def _without_cursor(patch: Optional[bytes]) -> Optional[bytes]:
 
 
 @functools.lru_cache(maxsize=8)
-def effect_choices(effects: frozenset) -> list:
+def effect_choices(effects: frozenset, model: Optional[str] = None) -> list:
     """For the interface: what a place of the chain can be changed to, the effects the pedal
     reported in its presets that have a name (effect_names.py), by group and name, with the DSP
     each takes (None if not known: it is never refused for it, over_budget). A custom effect
     reported under another id as well (a preset made with an older build of it, in another
-    category) is offered once, under the id the table has: the pedal lists it once."""
-    order = list(EFFECT_GROUPS.values()) + ["Other"]
+    category) is offered once, under the id the table has: the pedal lists it once. The groups are
+    the model's own (MODEL_GROUPS; the MS-60B+'s where the pedal is not known)."""
+    groups = MODEL_GROUPS.get(model, EFFECT_GROUPS)
+    order = list(groups.values()) + ["Other"]
     known = effect_names.table()
     described = {effect_id & 0xFFFFFF for effect_id in effects if f"{effect_id:08X}" in known}
     choices = []
@@ -393,7 +405,7 @@ def effect_choices(effects: frozenset) -> list:
         entry = chain_entry(effect_id)
         if entry["name"]:
             choices.append({"id": f"{effect_id:08X}", "name": entry["name"],
-                            "group": EFFECT_GROUPS.get(effect_id >> 24, "Other"), "dsp": entry["dsp"]})
+                            "group": groups.get(effect_id >> 24, "Other"), "dsp": entry["dsp"]})
     return sorted(choices, key=lambda choice: (order.index(choice["group"]), choice["name"].lower(), choice["id"]))
 
 
@@ -1017,6 +1029,10 @@ class Session:
             sys.exit(f"Device ID {identity.device_id:02X} does not match config.yaml – nothing further sent.")
         self.sender.device_id = self.device_id
         self.model = zs.model_name(identity)
+        # Zoom gives the same effect ids out again per pedal family, so the table goes by the model
+        effect_names.use_model(self.model)
+        chain_entry.cache_clear()
+        effect_choices.cache_clear()
 
         self.sender.send(zs.build_edit_enable(self.device_id))
         self.edit_enabled = True
@@ -3934,7 +3950,7 @@ class Bridge:
                            "busy": bool(session and session.effect_change is not None),
                            "result": session.effect_result if session else None},
                 # what a place can be changed to: the effects the pedal reported in its presets
-                "choices": effect_choices(frozenset(self.measurements.effects)),
+                "choices": effect_choices(frozenset(self.measurements.effects), session.model if session else None),
                 # the DSP the effects of a preset may take together (chain_effects' and choices' "dsp")
                 "dsp_budget": DSP_BUDGET,
                 # changes with the table and with what was read from the pedal: the texts of the

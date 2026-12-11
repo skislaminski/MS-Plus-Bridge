@@ -14,6 +14,13 @@ changed (set_dsp):
 
     python effect_names.py --dsp FOLDER [FOLDER …]
 
+zoom_effects.json holds the effects of the MS-60B+, the pedal all of this was measured on. Zoom
+gives the same ids out again per pedal family – 020000A0 is BassPEQ on the MS-60B+ and TS Drive on
+the MS-200D+ – so the other four MS Plus pedals have a table of their own stock effects
+(zoom_effects_models.json, use_model), from their lists in the installer and their effect files:
+
+    python effect_names.py --models FOLDER      # with one folder of .ZD2 files per pedal in it
+
 An effect that is not in the table (one installed later) keeps its number in the interface –
 unless the bridge has read its file from the pedal itself (Read Pedal, `read_effect_file`): what
 it reads that way is kept apart (use_cache, remember) and taken before the table for that file.
@@ -28,6 +35,7 @@ from __future__ import annotations
 
 import json
 import math
+import re
 import struct
 import sys
 from pathlib import Path
@@ -95,8 +103,28 @@ READ_SINCE = "2026-10-30"
 # which only their code makes (tools/value_labels --others): file name → [{knobs, labels}]. Taken for
 # an effect read from the pedal (Read Pedal) with that file and those knobs, where the table has none.
 OTHERS = TABLE.with_name("zoom_effects_other.json")
+
+# The stock effects of the other four MS Plus pedals ({the pedal's name: {id: entry}}, see
+# build_models): Zoom gives the same ids out again per pedal family, so an id says which effect it
+# is only together with the pedal's model (use_model). The custom effects of zoom_effects.json
+# (CUSTOM_FROM) are the same on every pedal – they come from this project, not from Zoom.
+MODELS = TABLE.with_name("zoom_effects_models.json")
+HOME_MODEL = "MS-60B+"                         # whose stock effects zoom_effects.json holds
+# The pedals' names (zs.MODELS) and their folders in the installer, whose effects_sort.txt lists
+# the ids of their stock effects and the names the pedal shows for them.
+SLUGS = {"MS-50G+": "ms-50gp", "MS-60B+": "ms-60bp", "MS-70CDR+": "ms-70cdrp",
+         "MS-200D+": "ms-200dp", "MS-80IR+": "ms-80irp"}
+STOCK_LISTS = TABLE.parent / "installer" / "zoom_fx_ms-plus"
+STOCK_LINE = re.compile(r"^0x([0-9A-Fa-f]{8}) : (\S+\.ZD2), (.+) \(v[^()]*\), [0-9a-f]{32}$")
+# The name in the file of one of the MS-200D+'s stock effects that carries no code of its own (150
+# of its 223): they all say this, so for them the installer's list is the only name there is.
+NO_NAME = "CMN 0"
+
 _others: Optional[dict] = None
 _table: Optional[dict] = None
+_models: Optional[dict] = None
+_model: Optional[str] = None                   # the pedal the bridge is talking to (use_model)
+_stock: Optional[tuple] = None                 # (zoom_effects.json, model, the table for that pedal)
 _by_number: Optional[tuple] = None             # (table, lower 24 bits of an id → the entries that have them)
 # Effect files read from the pedal itself (Read Pedal, read_effect_file): file name → {id (hex),
 # name, knobs, size, dsp (None if its file declares none), labels if any}, {id: None, size} for a
@@ -286,6 +314,53 @@ def set_dsp(made: dict, folders, say=print) -> dict:
     return done
 
 
+def stock_list(model: str) -> dict:
+    """The pedal's stock effects as the installer's list of them has them (effects_sort.txt, which
+    the installer downloads them by): {id as eight hex digits: (file name, the name the pedal shows
+    for it)}. The names there are the pedal's own ("DYN Comp", not "DYNAMIC COMPRESSOR")."""
+    found = {}
+    for line in (STOCK_LISTS / SLUGS[model] / "effects_sort.txt").read_text(encoding="utf-8").splitlines():
+        shown = STOCK_LINE.match(line.strip())
+        if shown:
+            found[shown.group(1).upper()] = (shown.group(2).upper(), shown.group(3).strip())
+    return found
+
+
+def build_models(root, say=print) -> dict:
+    """The table of the other MS Plus pedals' stock effects (MODELS), from the installer's lists of
+    them (stock_list: the ids and the names, which the pedal's own screen shows) and their effect
+    files under root/<the pedal's name>/ (the knobs, the DSP and the texts of the values – from
+    zoom_effects_other.json for those only the pedal's own code makes, _other). An effect whose
+    file is not there is in it by its name alone, with no size and no knobs: its knobs are read
+    from the pedal at the next Read Pedal (_same_build). So are those of Zoom's effects that carry
+    no code of their own (the MS-200D+'s CMN files, NO_NAME in the file and with no table of knobs
+    in it) – nothing to read, their name from the list is all there is."""
+    made = {}
+    for model in sorted(SLUGS):
+        if model == HOME_MODEL:
+            continue                              # zoom_effects.json is its own, as measured
+        folder = Path(root).expanduser() / model
+        from_files = {entry["file"]: (key, entry) for key, entry in build([folder]).items()}
+        entries, with_knobs = {}, 0
+        for key, (file, name) in sorted(stock_list(model).items()):
+            found, read = from_files.get(file, (key, {}))
+            if found != key:
+                say(f"{model} {name} ({file}): the file holds {found}, the list says {key} – its knobs are left out")
+                read = {}
+            texts = read.get("labels") or _other(file, read.get("knobs") or []).get("labels") or {}
+            with_knobs += bool(read.get("knobs"))
+            # the name in the file is the one the pedal's screen shows ("TS Drive"); the list has
+            # Zoom's own ("TS DRIVE"), which is all there is where the file carries none
+            shown = read.get("name") if read.get("name") not in (None, NO_NAME) else name
+            entries[key] = {"name": shown, "knobs": read.get("knobs") or [], "file": file,
+                            **({"size": read["size"]} if "size" in read else {}),
+                            **({"dsp": read["dsp"]} if "dsp" in read else {}),
+                            **({"labels": texts} if texts else {})}
+        say(f"{model}: {len(entries)} effects, {with_knobs} of them with their knobs from {folder}")
+        made[model] = entries
+    return made
+
+
 def kept_labels(made: dict, before: dict) -> dict:
     """The table made again (build), with the texts of the table before for the knobs whose texts
     the files do not hold (those of Zoom's own effects, from tools/value_labels) – where the entry
@@ -300,31 +375,80 @@ def kept_labels(made: dict, before: dict) -> dict:
     return made
 
 
+def use_model(model: Optional[str]) -> None:
+    """The pedal the bridge is talking to ("MS-200D+", zs.model_name): its own stock effects are
+    what its ids mean from now on (MODELS), and what was read from another pedal's files is left
+    out (_mine). None or the MS-60B+: zoom_effects.json alone, as it was measured."""
+    global _model, _by_number, _merged, _seen
+    if model == _model:
+        return
+    _model = model
+    _by_number = _merged = _seen = None           # version() then changes: the interface asks again
+
+
+def _is_custom(key: str) -> bool:
+    """Whether that id is a custom or community effect's – one number, one effect, on every pedal –
+    and not one of Zoom's own, whose numbers it gives out again per pedal family (CUSTOM_FROM)."""
+    number = int(key, 16) & 0xFFFFFF
+    return number >= CUSTOM_FROM and number not in ZOOM_OWN
+
+
+def _mine(entry: dict) -> bool:
+    """Whether an effect file read from a pedal (remember) was read from the one the bridge is
+    talking to: its ids mean its own model's effects only. No model in the entry is the MS-60B+ –
+    what remember writes for it, and what a cache written before the model was kept (2026-12-11)
+    holds, the only pedal there was then."""
+    return (entry.get("model") or HOME_MODEL) == (_model or HOME_MODEL)
+
+
+def _known() -> dict:
+    """The table of the effects of the pedal the bridge is talking to (use_model): zoom_effects.json
+    for the MS-60B+, which it was measured on, else that pedal's own stock effects (MODELS) with the
+    custom effects of zoom_effects.json, which are the same on every pedal."""
+    global _table, _models, _stock
+    if _table is None:
+        try:
+            _table = json.loads(TABLE.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            _table = {}
+    if _model in (None, HOME_MODEL):
+        return _table
+    if _models is None:
+        try:
+            _models = json.loads(MODELS.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            _models = {}
+    if _stock is None or _stock[0] is not _table or _stock[1] != _model:
+        stock = dict((_models.get(_model) or {}) if isinstance(_models, dict) else {})
+        stock.update({key: entry for key, entry in _table.items() if _is_custom(key)})
+        _stock = (_table, _model, stock)
+    return _stock[2]
+
+
 def table() -> dict:
-    """The table, with what was read from the pedal itself in place of the table's entry for the
-    same file where the table describes another build of it, or none (see described). A table
-    read again from the files of the build that was read wins over it (effect_names.py after
-    installing effects) – not for a file read at every Read Pedal (ALWAYS_READ): what was read of
+    """The table of the pedal's own effects (_known), with what was read from that pedal itself in
+    place of its entry for the same file where it describes another build of it, or none (see
+    described). A table read again from the files of the build that was read wins over it
+    (effect_names.py after installing effects) – not for a file read at every Read Pedal (ALWAYS_READ): what was read of
     it is what is on the pedal. A build read keeps the texts of the values the table has for the
     same file with the same knobs where its own file gives none (those of code that only
     tools/value_labels runs, as kept_labels) – again not for a file read at every Read Pedal. One
     id is one effect on the pedal: an effect read takes the place of the table's entry with its
     id, and of two read with the same id the first by file name counts (the other is in
     CONFLICTS, and its file is described by neither)."""
-    global _table, _merged
-    if _table is None:
-        try:
-            _table = json.loads(TABLE.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            _table = {}
-    if not _read:
-        return _table
-    if _merged is None or _merged[0] is not _table or _merged[1] != _read_version:
-        by_file = {entry.get("file"): key for key, entry in _table.items()}
+    global _merged
+    base = _known()
+    mine = {file: entry for file, entry in _read.items() if _mine(entry)}
+    if not mine:
+        return base
+    if _merged is None or _merged[0] is not base or _merged[1] != _read_version:
+        by_file = {entry.get("file"): key for key, entry in base.items()}
         taken, others, conflicts = {}, set(), []
-        for file, entry in sorted(_read.items()):
+        for file, entry in sorted(mine.items()):
             key = by_file.get(file)
-            if key is not None and file not in ALWAYS_READ and _same_build(key, _table[key], entry.get("size")):
+            if (key is not None and file not in ALWAYS_READ
+                    and _same_build(key, base[key], entry.get("size"),
+                                    None if entry["id"] is None else int(entry["id"], 16))):
                 continue                          # the table describes this build
             if entry.get("id") is None:           # no effect in it (an install broken off: 0 bytes) – nor
                 if key is not None and not entry.get("unread"):    # the table's build of it, then
@@ -335,16 +459,16 @@ def table() -> dict:
                 kept = taken[entry["id"]]
                 conflicts.append(f"{entry['name']} ({file}) is left out: {kept['name']} ({kept['file']}) has its id")
                 continue
-            texts, before = entry.get("labels") or {}, _table[key] if key is not None else _other(file, entry["knobs"])
+            texts, before = entry.get("labels") or {}, base[key] if key is not None else _other(file, entry["knobs"])
             if file not in ALWAYS_READ and before.get("knobs") == entry["knobs"] and before.get("labels"):
                 texts = dict(before["labels"], **texts)   # as kept_labels: those the file's code makes
             taken[entry["id"]] = {"name": entry["name"], "knobs": entry["knobs"], "file": file, "size": entry["size"],
                                   **({"dsp": entry["dsp"]} if entry.get("dsp") is not None else {}),
                                   **({"labels": texts} if texts else {})}
-        merged = {key: entry for key, entry in _table.items() if key not in taken and entry.get("file") not in others}
+        merged = {key: entry for key, entry in base.items() if key not in taken and entry.get("file") not in others}
         merged.update(taken)
         CONFLICTS[:] = conflicts
-        _merged = (_table, _read_version, merged)
+        _merged = (base, _read_version, merged)
     return _merged[2]
 
 
@@ -363,13 +487,24 @@ def _other(file: str, knobs: list) -> dict:
     return {}
 
 
-def _same_build(key: str, entry: dict, size: Optional[int]) -> bool:
+def _same_build(key: str, entry: dict, size: Optional[int], effect_id: Optional[int] = None) -> bool:
     """Whether a table entry describes the file of that size: one of Zoom's own effects by its
     name alone (the size of their files may change with the firmware, their knobs do not), a
     custom effect also by its size where both know it (another size: another build, whose knobs
-    may be others, as SlamDrive's)."""
-    number = int(key, 16) & 0xFFFFFF
-    custom = number >= CUSTOM_FROM and number not in ZOOM_OWN
+    may be others, as SlamDrive's). Where the id the effect has on the pedal is known – the pedal's
+    own list of its files gives it (use_listing), and so does the file once it is read – only the
+    entry that has it: one of Zoom's own by the whole id (a file of that name on another pedal
+    family is another effect, and their file names repeat), a custom effect by its number alone
+    (its category is wherever it was installed). An entry that is in the table from the pedal's
+    list of its stock effects alone, with no file to read the knobs from (build_models: no "size",
+    no knobs), describes none – they are still to be read."""
+    custom = _is_custom(key)
+    if effect_id is not None:
+        mask = 0xFFFFFF if custom else 0xFFFFFFFF
+        if int(key, 16) & mask != effect_id & mask:
+            return False
+    if entry.get("size") is None and not entry.get("knobs"):
+        return False
     return not custom or size is None or entry.get("size") in (None, size)
 
 
@@ -414,8 +549,10 @@ def use_cache(path: Optional[Path], keep: bool = True) -> None:
         try:
             if not isinstance(entry["size"], int):
                 continue
+            model = {"model": entry["model"]} if isinstance(entry.get("model"), str) else {}
             if entry["id"] is None:
-                _read[str(file).upper()] = {"id": None, "size": entry["size"], **({"unread": True} if entry.get("unread") else {})}
+                _read[str(file).upper()] = {"id": None, "size": entry["size"], **model,
+                                            **({"unread": True} if entry.get("unread") else {})}
             else:
                 knobs = [[str(name), int(highest)] for name, highest in entry["knobs"]]
                 texts = _fitting_labels(entry.get("labels"), knobs)
@@ -423,7 +560,7 @@ def use_cache(path: Optional[Path], keep: bool = True) -> None:
                 if load is not None and not _is_load(load):
                     continue
                 _read[str(file).upper()] = {"id": f"{int(entry['id'], 16):08X}", "name": str(entry["name"]),
-                                            "knobs": knobs, "size": entry["size"],
+                                            "knobs": knobs, "size": entry["size"], **model,
                                             **({"dsp": None if load is None else float(load)} if "dsp" in entry else {}),
                                             **({"labels": texts} if texts else {}),
                                             **({"since": entry["since"]} if isinstance(entry.get("since"), str) else {})}
@@ -463,27 +600,33 @@ def remember(effects) -> None:
     """Effect files read from the pedal ({id, name, knobs, file, size, dsp and labels if any}, {file,
     size, id: None} for a file that holds no effect, {file, size, id: None, unread: True} for one
     that could not be read): from now on taken with the table (see table), and kept for the next
-    start, by file name – an effect with "dsp" null if its file declares none."""
+    start, by file name, with the pedal they were read from (_mine) – an effect with "dsp" null if
+    its file declares none."""
+    # which pedal it was read from (_mine); not the MS-60B+, which is what no model at all means,
+    # so a cache written before the model was kept stays as it is
+    mine = {"model": _model} if _model and _model != HOME_MODEL else {}
     for effect in effects:
         file = effect["file"].upper()
         if effect["id"] is not None:
             texts = _fitting_labels(effect.get("labels"), effect["knobs"])
             _read[file] = {"id": f"{effect['id']:08X}", "name": effect["name"], "knobs": effect["knobs"],
                            "size": effect["size"], "dsp": effect.get("dsp"), **({"labels": texts} if texts else {}),
-                           "since": READ_SINCE}
+                           **mine, "since": READ_SINCE}
         elif not effect.get("unread"):
-            _read[file] = {"id": None, "size": effect["size"]}
+            _read[file] = {"id": None, "size": effect["size"], **mine}
         elif _read.get(file, {}).get("size") != effect["size"] or _read[file].get("unread"):
-            _read[file] = {"id": None, "size": effect["size"], "unread": True}   # what was read of it stays
+            _read[file] = {"id": None, "size": effect["size"], **mine, "unread": True}  # what was read of it stays
     _store()
 
 
 def forget_unlisted(entries) -> None:
     """After a complete list of the pedal's files [(name, size)]: what was read of a file that is
-    not on the pedal any more, or not at that size, is forgotten (the table, or reading it again,
-    tells what it is now)."""
+    not on this pedal any more, or not at that size, is forgotten (the table, or reading it again,
+    tells what it is now). What was read from another pedal (_mine) is left alone: this one's list
+    says nothing about it."""
     listed = {name.upper(): size for name, size in entries}
-    stale = [file for file, entry in _read.items() if file not in listed or listed[file] != entry.get("size")]
+    stale = [file for file, entry in _read.items()
+             if _mine(entry) and (file not in listed or listed[file] != entry.get("size"))]
     for file in stale:
         del _read[file]
     if stale:
@@ -493,25 +636,25 @@ def forget_unlisted(entries) -> None:
 def tried(name: str, size: Optional[int]) -> bool:
     """Whether that file could not be read when it was tried (it comes after the others)."""
     entry = _read.get(name.upper())
-    return entry is not None and bool(entry.get("unread")) and entry.get("size") == size
+    return entry is not None and _mine(entry) and bool(entry.get("unread")) and entry.get("size") == size
 
 
 def described(name: str, size: Optional[int]) -> bool:
-    """Whether the file of that name and size on the pedal is described: read from the pedal at
+    """Whether the file of that name and size on the pedal is described: read from this pedal at
     that size (also as one that holds no effect) – an effect with the DSP it takes, as read since
-    2026-10-22 (use_cache), and read since READ_SINCE – or in the table as that build (_same_build).
-    Never one that is read at every Read Pedal (ALWAYS_READ)."""
+    2026-10-22 (use_cache), and read since READ_SINCE – or in the table as that build, under the id
+    the pedal's own list of its files gives it (_same_build, use_listing: under another one it is
+    another effect and is read again). Never one that is read at every Read Pedal (ALWAYS_READ)."""
     file = name.upper()
     if file in ALWAYS_READ:
         return False
     read = _read.get(file)
-    if (read is not None and not read.get("unread") and (size is None or read.get("size") == size)
+    if (read is not None and _mine(read) and not read.get("unread") and (size is None or read.get("size") == size)
             and (read.get("id") is None or ("dsp" in read and read.get("since", "") >= READ_SINCE))):
         return True
-    if _table is None:
-        table()
-    key = next((key for key, entry in _table.items() if entry.get("file") == file), None)
-    return key is not None and _same_build(key, _table[key], size)
+    known = _known()
+    key = next((key for key, entry in known.items() if entry.get("file") == file), None)
+    return key is not None and _same_build(key, known[key], size, _listed.get(file))
 
 
 def _numbers(known: dict) -> dict:
@@ -587,12 +730,12 @@ def labels(effect_id: Optional[int]) -> dict:
     return {int(param): texts for param, texts in (entry.get("labels") or {}).items()} if entry else {}
 
 
-def write_table(made: dict, path: Path = TABLE) -> None:
-    """The table as zoom_effects.json holds it: one effect per entry, each list of value texts
-    ("labels": {param as a string: [text per value 0..highest]}) on a line of its own. A text is
-    as the pedal shows it without padding; note values are the pedal's own characters 0x16 (1/32)
-    to 0x1A (1/2), the interface writes them out."""
-    lines = ["{"]
+def _entry_lines(made: dict) -> list:
+    """The entries of a table, one effect per line, each list of value texts ("labels": {param as a
+    string: [text per value 0..highest]}) on a line of its own. A text is as the pedal shows it
+    without padding; note values are the pedal's own characters 0x16 (1/32) to 0x1A (1/2), the
+    interface writes them out."""
+    lines = []
     for number, (key, entry) in enumerate(made.items()):
         rest = {name: value for name, value in entry.items() if name != "labels"}
         body = json.dumps(rest, ensure_ascii=False)[:-1]
@@ -601,13 +744,38 @@ def write_table(made: dict, path: Path = TABLE) -> None:
             body += ', "labels": {\n' + ",\n".join(
                 f"   {json.dumps(param)}: {json.dumps(values, ensure_ascii=False)}" for param, values in texts.items()) + "}"
         lines.append(f" {json.dumps(key)}: {body}}}" + ("," if number < len(made) - 1 else ""))
+    return lines
+
+
+def write_table(made: dict, path: Path = TABLE) -> None:
+    """The table as zoom_effects.json holds it (_entry_lines)."""
+    path.write_text("\n".join(["{"] + _entry_lines(made) + ["}"]) + "\n", encoding="utf-8")
+
+
+def write_models(made: dict, path: Path = MODELS) -> None:
+    """The other pedals' tables as zoom_effects_models.json holds them: one pedal per key, its
+    effects as write_table writes them."""
+    lines = ["{"]
+    for number, (model, entries) in enumerate(made.items()):
+        lines.append(f" {json.dumps(model)}: {{")
+        lines += [" " + line for line in _entry_lines(entries)]
+        lines.append(" }" + ("," if number < len(made) - 1 else ""))
     lines.append("}")
     path.write_text("\n".join(lines) + "\n", encoding="utf-8")
 
 
 def main(argv) -> None:
-    if not argv or argv == ["--dsp"]:
+    if not argv or argv in (["--dsp"], ["--models"]):
         sys.exit(__doc__)
+    if argv[0] == "--models":                     # the other pedals' stock effects, from their lists
+        if len(argv) != 2:
+            sys.exit("--models takes one folder, with one folder of .ZD2 files per pedal in it "
+                     f"({', '.join(sorted(SLUGS))}).")
+        made = build_models(argv[1])
+        write_models(made)
+        print(f"{sum(len(entries) for entries in made.values())} effects of {len(made)} pedals "
+              f"written to {MODELS.name}")
+        return
     if argv[0] == "--dsp":                        # only the DSP of the table's effects: the same effects
         made = json.loads(TABLE.read_text(encoding="utf-8"))
         done = set_dsp(made, argv[1:])

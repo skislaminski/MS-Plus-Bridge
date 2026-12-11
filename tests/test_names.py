@@ -1,5 +1,6 @@
 """The names of the pedal's effects and knobs (effect_names.py, zoom_effects.json), the preset's
 effects with their names in the interface's state, and "any keyboard" as the keyboard's port."""
+import json
 import os
 import struct
 import tempfile
@@ -24,6 +25,122 @@ def zd2(effect_id: int, name: str, knobs) -> bytes:
     for knob, highest in [("OnOff", 1), (name, 0xFFFFFFFF)] + list(knobs):
         data += knob.encode().ljust(12, b"\0") + struct.pack("<II", highest, 0) + bytes(36)
     return bytes(data + bytes(56))
+
+
+class Models(unittest.TestCase):
+    """Which effects a pedal's ids mean is the pedal's own business: Zoom gives the same ids out
+    again per pedal family (effect_names.use_model, zoom_effects_models.json)."""
+
+    def setUp(self):
+        self.addCleanup(bridge.effect_choices.cache_clear)
+        self.addCleanup(bridge.chain_entry.cache_clear)
+        self.addCleanup(effect_names.use_cache, None)     # also what the pedal's list said (use_listing)
+        self.addCleanup(effect_names.use_model, None)
+
+    def test_the_same_id_is_another_effect_with_other_knobs_on_another_pedal(self):
+        effect_names.use_model("MS-60B+")
+        self.assertEqual(effect_names.effect(0x020000A0)["name"], "BassPEQ")
+        self.assertEqual(effect_names.knobs(0x020000A0)[0], {"param": 2, "name": "FREQ", "max": 37})
+        effect_names.use_model("MS-200D+")                # the same id, another pedal family
+        self.assertEqual(effect_names.effect(0x020000A0)["name"], "TS Drive")
+        self.assertEqual(effect_names.knobs(0x020000A0)[0], {"param": 2, "name": "Gain", "max": 100})
+
+    def test_the_table_is_zoom_effects_json_on_the_ms_60b_plus_and_with_no_pedal(self):
+        own = json.loads(effect_names.TABLE.read_text(encoding="utf-8"))
+        for model in (None, "MS-60B+"):                   # the pedal it was all measured on
+            effect_names.use_model(model)
+            self.assertEqual(effect_names.table(), own)
+        effect_names.use_model("MS-70CDR+")
+        self.assertNotEqual(effect_names.table(), own)
+
+    def test_every_pedal_has_the_effects_the_installer_lists_for_it_and_the_custom_ones_too(self):
+        for model in sorted(effect_names.SLUGS):
+            effect_names.use_model(model)
+            known = effect_names.table()
+            listed = effect_names.stock_list(model)
+            self.assertGreater(len(listed), 30)
+            for key, (file, _) in listed.items():
+                with self.subTest(model=model, id=key):
+                    self.assertEqual((known.get(key) or {}).get("file"), file)
+                    self.assertTrue((known[key].get("name") or "").strip())
+            # the custom effects come from this project, not from Zoom: the same on every pedal
+            self.assertEqual(effect_names.effect(KEYSYNTH)["name"], "KeySynth")
+
+    def test_an_effect_whose_file_carries_no_knobs_is_known_by_its_name_alone(self):
+        # 150 of the MS-200D+'s 223 effects carry no code of their own: their file says NO_NAME and
+        # holds no table of knobs, so the installer's list of its effects is the only name there is
+        effect_names.use_model("MS-200D+")
+        entry = effect_names.effect(0x01000020)
+        self.assertEqual((entry["name"], entry["knobs"], entry["file"]), ("GLITCH BOOSTER", [], "COEHC1G1.ZD2"))
+        self.assertEqual(effect_names.knobs(0x01000020), [])          # none to send: not another effect's range
+
+    def test_the_categories_of_the_effects_to_choose_from_are_the_pedals_own(self):
+        # a delay is category 10 on the MS-60B+ and 8 on the MS-50G+, where 10 is no category at all
+        for model, delay in (("MS-60B+", 0x0A000010), ("MS-50G+", 0x08000010)):
+            with self.subTest(model=model):
+                effect_names.use_model(model)
+                bridge.chain_entry.cache_clear()
+                self.assertEqual([(choice["name"], choice["group"])
+                                  for choice in bridge.effect_choices(frozenset([delay]), model)],
+                                 [("Delay", "Delay")])
+        effect_names.use_model("MS-50G+")
+        bridge.chain_entry.cache_clear()
+        self.assertEqual([choice["group"] for choice in bridge.effect_choices(frozenset([0x0A000010]), "MS-50G+")], [])
+
+    def test_a_file_whose_id_on_the_pedal_is_not_the_known_one_is_read_again_and_taken(self):
+        effect_names.use_cache(None)
+        table = {"01000020": {"name": "BlackOpt", "knobs": [["Gain", 100]], "file": "BLACKOPT.ZD2", "size": 500}}
+        with mock.patch.object(effect_names, "_table", table):
+            effect_names.use_listing({"BLACKOPT.ZD2": 0x01000020})
+            self.assertTrue(effect_names.described("BLACKOPT.ZD2", 500))     # the id the table has
+            effect_names.use_listing({"BLACKOPT.ZD2": 0x03000020})           # another effect of that name
+            self.assertFalse(effect_names.described("BLACKOPT.ZD2", 500))
+            effect_names.remember([{"id": 0x03000020, "name": "Overdrive", "knobs": [["Drive", 50]],
+                                    "file": "BLACKOPT.ZD2", "size": 500, "dsp": 10.0}])
+            self.assertEqual(effect_names.effect(0x03000020)["name"], "Overdrive")   # taken, not passed over
+            # one file on the pedal is one effect: the table's entry for it is gone, not shown as well
+            self.assertEqual([entry["name"] for entry in effect_names.table().values()
+                              if entry["file"] == "BLACKOPT.ZD2"], ["Overdrive"])
+            self.assertEqual(effect_names.by_file("BLACKOPT.ZD2"), 0x03000020)
+
+    def test_a_custom_effect_is_described_in_whatever_category_it_was_installed_into(self):
+        effect_names.use_cache(None)
+        table = {"09000F71": {"name": "KeySweep", "knobs": [["Rate", 50]], "file": "KEYSWEEP.ZD2", "size": 500}}
+        with mock.patch.object(effect_names, "_table", table):
+            effect_names.use_listing({"KEYSWEEP.ZD2": 0x08000F71})            # installed into Synth
+            self.assertTrue(effect_names.described("KEYSWEEP.ZD2", 500))      # its number is its own
+
+    def test_an_effect_in_the_table_by_name_alone_is_read_from_the_pedal_for_its_knobs(self):
+        effect_names.use_cache(None)
+        table = {"04000012": {"name": "MS 45os", "knobs": [], "file": "MS45OSST.ZD2"}}   # no file it was read from
+        with mock.patch.object(effect_names, "_table", table):
+            self.assertFalse(effect_names.described("MS45OSST.ZD2", 50000))
+            self.assertEqual(effect_names.effect(0x04000012)["name"], "MS 45os")
+            effect_names.remember([{"id": 0x04000012, "name": "MS 45os", "knobs": [["Gain", 100]],
+                                    "file": "MS45OSST.ZD2", "size": 50000, "dsp": 66.46}])
+            self.assertEqual(effect_names.knobs(0x04000012), [{"param": 2, "name": "Gain", "max": 100}])
+            self.assertTrue(effect_names.described("MS45OSST.ZD2", 50000))
+
+    def test_what_was_read_from_one_pedal_does_not_count_on_another(self):
+        new = 0x09000FFF
+        with tempfile.TemporaryDirectory() as folder:
+            cache = Path(folder, "pedal_effects.json")
+            effect_names.use_model("MS-50G+")
+            effect_names.use_cache(cache)
+            effect_names.remember([{"id": new, "name": "NewFx", "knobs": [["Gain", 9]],
+                                    "file": "NEWFX.ZD2", "size": 500, "dsp": 1.0}])
+            self.assertEqual(effect_names.effect(new)["name"], "NewFx")
+            self.assertTrue(effect_names.described("NEWFX.ZD2", 500))
+            effect_names.use_model("MS-70CDR+")           # another pedal: that file is not its
+            self.assertIsNone(effect_names.effect(new))
+            self.assertFalse(effect_names.described("NEWFX.ZD2", 500))
+            effect_names.use_cache(cache)                 # the next start: still read from the MS-50G+
+            effect_names.use_model("MS-50G+")
+            self.assertEqual(effect_names.effect(new)["name"], "NewFx")
+            effect_names.use_model("MS-70CDR+")           # … and its list does not forget it
+            effect_names.forget_unlisted([("OTHER.ZD2", 1)])
+            effect_names.use_model("MS-50G+")
+            self.assertEqual(effect_names.effect(new)["name"], "NewFx")
 
 
 class Table(unittest.TestCase):

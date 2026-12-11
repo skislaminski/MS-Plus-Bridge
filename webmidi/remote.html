@@ -324,11 +324,12 @@ async function disconnect(why) {
 $("connect").addEventListener("click", async () => {
   $("connect").disabled = true;
   try {
-    table = table || await (await fetch("../zoom_effects.json")).json();
+    table = await (await fetch("../zoom_effects.json")).json();   // read again: it is the base, not the last pedal's
     say(SIMULATED ? "Connecting to the simulated pedal …" : "Asking for MIDI access …");
     access = await midiAccess();
     pedal = new Pedal(access, approvals, table, {onChange: show, log});
     await pedal.start();
+    table = pedal.table;                             // the effects of the pedal that answered, not another family's
     showModel(zs.modelName(pedal.identity));
     try { slot = Number(localStorage.getItem(SLOT)) || 0; } catch { slot = 0; }
     setConnected(true);
